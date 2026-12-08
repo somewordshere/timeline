@@ -55,6 +55,23 @@ Only two things go anywhere outside the mod, and both stay on your computer:
 - **To `hooks/jump.ps1`**, when you click a time in the desktop app on Windows: the first 50 or so characters of the message you clicked, and which of the messages that open with the same words it is (for example `2 3`, the 2nd of 3). They go to the script on standard input. The script uses them to find that message in the Claude window, and it does not save or send them anywhere.
 - **To Claude Code's debug log**, only when such a click does not land and only if you started Claude Code with `--debug`: one line with the script's exit code and what it printed.
 
+Of what it reads with `$.fs.read` (your session's transcript), the only part that goes anywhere is those opening words of the message you clicked. They go through `$.process.run`, which starts `jump.ps1` on this computer and gives it the words on standard input. `$.process.run` is the plugin's only way out, and it never reaches the network.
+
+### Every call it makes
+
+| Call | What it does | Where it reads or writes |
+| - | - | - |
+| `$.fs.read` | Reads the current session's transcript, 4 MiB at a time when it is larger | `<config folder>/projects/<project>/<session id>.jsonl`, on this computer |
+| `$.fs.stat`, `$.fs.exists`, `$.fs.list` | Finds the transcript and its size | `<config folder>/projects/`, on this computer |
+| `$.env.get` | Reads `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE`, to find the config folder | Environment variables |
+| `$.process.run` | Starts `powershell -NoProfile -ExecutionPolicy Bypass -File jump.ps1` in the plugin's `hooks` folder when you click a time, and passes it the clicked message's opening words and which match it is on standard input | A program on this computer; the words leave the mod only to it |
+| `$.config.set` | Saves one of the plugin's own six settings when you run `/timeline <setting> <value>` | Your Claude Code user settings |
+| `$.ui.log` | Writes a line about a failed load or click | Claude Code's debug log, only with `--debug` |
+| `$.ui.open`, `$.ui.resolve`, `$.ui.scroll`, `$.ui.toast` | Opens and draws the pane, scrolls the terminal transcript, says when a click could not find the message | Claude Code's own window |
+| `$.command.register` | Adds `/timeline` | Claude Code's command list |
+| `$.state.get`, `$.state.set` | Keeps the list of your messages' times and opening words for the session | Claude Code's memory, for the session |
+| `$.session.id`, `$.session.cwd` | Finds which transcript is the current session's | Claude Code |
+
 ### What it reads
 
 - The current session's transcript file under your Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), `projects/<project>/<session id>.jsonl`. It reads this to list your own messages with their times. A transcript over 4 MiB is read 4 MiB at a time, and only your own message lines are kept. It reads the environment variables `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` only to find that folder, and it reads no other files.
@@ -65,7 +82,7 @@ It starts one program: **`powershell -NoProfile -ExecutionPolicy Bypass -File ju
 
 Why: the desktop app gives mods no way to scroll its chat, so the plugin scrolls it through Windows UI Automation, the accessibility interface that screen readers use. `-ExecutionPolicy Bypass` lets the unsigned script that comes with the plugin run. `-NoProfile` keeps your PowerShell profile out of it.
 
-What the script does: it works only on the Claude window. It finds your message by the label the chat gives it for screen readers ("You said: …", in whatever language the app is set to), presses the chat's own "Load earlier messages" button until older messages are loaded, steps the chat down a page at a time, and scrolls that row into view. It sends no keystrokes, does not touch the clipboard, writes no files, and puts the chat back where it was if the message is not found.
+What the script does: it works only on the Claude window. It finds your message by the label the chat gives it for screen readers ("You said: …", in whatever language the app is set to), looks through the messages the chat has already loaded, presses the chat's own "Load earlier messages" button only if the message is not among them (stopping once it appears), and scrolls that row into view. It sends no keystrokes, does not touch the clipboard, writes no files, and puts the chat back where it was if the message is not found.
 
 ### What it writes and changes
 

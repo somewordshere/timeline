@@ -102,7 +102,9 @@ test('/timeline changes a setting, lists them, and names the choices', async ($,
     saved.push({ key: e.key, value: e.value })
     return { value: e.value }
   })
-  const run = async (args: string) => JSON.stringify(await $.command.run({ command: 'timeline', args }))
+  // The engine, here the kit, stamps the run's origin and presentation itself.
+  const run = async (args: string) =>
+    JSON.stringify(await $.command.run({ command: 'timeline', args } as Parameters<typeof $.command.run>[0]))
   expect(await run('preview off')).toContain('preview set to hidden')
   expect(saved).toEqual([{ key: 'chat-timeline.preview', value: 'hidden' }])
   expect(await run('card on')).toContain('card set to on')
@@ -169,7 +171,7 @@ test('a transcript over 4 MiB is read in ranges that end at a line break', async
     for (let i = 0; i < part.length; i += 0x8000) raw += String.fromCharCode(...part.subarray(i, i + 0x8000))
     return { value: { base64: btoa(raw) } }
   })
-  await $.command.run({ command: 'timeline', args: '' })
+  await $.command.run({ command: 'timeline', args: '' } as Parameters<typeof $.command.run>[0])
   expect(ranges.length).toBeGreaterThan(1)
   expect(ranges.every(r => (r.length ?? Infinity) <= 4 * 1024 * 1024)).toBe(true)
   const ui = await $.ui.mount({ plugin: 'chat-timeline', surface: 'desktop', ...PANE })

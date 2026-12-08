@@ -1,6 +1,6 @@
 {
   "name": "chat-timeline",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "icon": "./.claude-plugin/icon.png",
   "description": "A date timeline beside the chat: each message you sent under its time, click one to jump to it in the conversation",
   "author": { "name": "Krlo" },

@@ -308,37 +308,30 @@ const describeSettings = () =>
     `card      ${settings.hoverCard ? 'on' : 'off'}`,
   ].join('\n')
 
-/** Answers `/timeline <setting> <value>`: saves it as the /config row would, which reloads the mod. */
-async function changeSetting($: EngineInterface, args: string): Promise<string> {
+/** A `/timeline <setting> <value>` to save, or the answer when there is nothing to save. */
+type SettingChange =
+  | { kind: 'answer'; text: string }
+  | { kind: 'change'; name: string; field: keyof Settings; value: string | boolean }
+
+/** Reads `/timeline <setting> <value>`; saving is the command's hook's own work. */
+function parseSetting(args: string): SettingChange {
   const [name = '', word = ''] = args.trim().toLowerCase().split(/\s+/)
-  if (name === 'settings' || name === 'options') return `Timeline settings:\n${describeSettings()}`
+  if (name === 'settings' || name === 'options') {
+    return { kind: 'answer', text: `Timeline settings:\n${describeSettings()}` }
+  }
   const command = COMMANDS.find(c => c.names.includes(name))
-  if (!command) return `Unknown setting "${name}".\n${USAGE}`
+  if (!command) return { kind: 'answer', text: `Unknown setting "${name}".\n${USAGE}` }
   const value = command.values[word]
   if (value === undefined) {
-    return `"${word}" is not a choice for ${name}: ${Object.keys(command.values).join(', ')}`
+    return { kind: 'answer', text: `"${word}" is not a choice for ${name}: ${Object.keys(command.values).join(', ')}` }
   }
-  const result = await saveSetting($, command.field, value)
-  if ('deny' in result && result.deny) return `Timeline: could not change ${name}: ${result.deny}`
-  return `Timeline: ${name} set to ${typeof value === 'boolean' ? (value ? 'on' : 'off') : value}.`
+  return { kind: 'change', name, field: command.field, value }
 }
 
-/** Saves one of this plugin's own six settings; each key is written out so it can be read. */
-function saveSetting($: EngineInterface, field: keyof Settings, value: string | boolean) {
-  switch (field) {
-    case 'clock':
-      return $.config.set({ key: 'chat-timeline.clock', value })
-    case 'monthNames':
-      return $.config.set({ key: 'chat-timeline.monthNames', value })
-    case 'textSize':
-      return $.config.set({ key: 'chat-timeline.textSize', value })
-    case 'hoverCard':
-      return $.config.set({ key: 'chat-timeline.hoverCard', value })
-    case 'preview':
-      return $.config.set({ key: 'chat-timeline.preview', value })
-    case 'messageSize':
-      return $.config.set({ key: 'chat-timeline.messageSize', value })
-  }
+/** What the command answers once the setting was saved, or refused. */
+function settingSaved(name: string, value: string | boolean, result: { deny?: string } | object) {
+  if ('deny' in result && result.deny) return { text: `Timeline: could not change ${name}: ${result.deny}` }
+  return { text: `Timeline: ${name} set to ${typeof value === 'boolean' ? (value ? 'on' : 'off') : value}.` }
 }
 
 export const register: Register = (on, options) => {
@@ -349,7 +342,7 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'timeline',
       description: 'Show the chat timeline beside the conversation, or change a setting',
-      argumentHint: '[settings | preview on|off | messages small|medium|large | …]',
+      argumentHint: 'settings, help, or a setting and its value',
     })
     await load($, e.cwd).catch(err => $.ui.log(`chat-timeline: ${err}`, { to: 'debug' }))
     if (e.surface !== 'terminal' || e.isInteractive) {
@@ -360,7 +353,26 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'timeline' }, async ($, e) => {
     if (e.args.trim() === 'help') return { text: USAGE }
-    if (e.args.trim() !== '') return { text: await changeSetting($, e.args) }
+    if (e.args.trim() !== '') {
+      const change = parseSetting(e.args)
+      if (change.kind === 'answer') return { text: change.text }
+      // Saves one of this plugin's own six settings, as /plugin configure would,
+      // which reloads the mod. Each call names its key in full.
+      switch (change.field) {
+        case 'clock':
+          return settingSaved(change.name, change.value, await $.config.set({ key: 'chat-timeline.clock', value: change.value }))
+        case 'monthNames':
+          return settingSaved(change.name, change.value, await $.config.set({ key: 'chat-timeline.monthNames', value: change.value }))
+        case 'textSize':
+          return settingSaved(change.name, change.value, await $.config.set({ key: 'chat-timeline.textSize', value: change.value }))
+        case 'hoverCard':
+          return settingSaved(change.name, change.value, await $.config.set({ key: 'chat-timeline.hoverCard', value: change.value }))
+        case 'preview':
+          return settingSaved(change.name, change.value, await $.config.set({ key: 'chat-timeline.preview', value: change.value }))
+        case 'messageSize':
+          return settingSaved(change.name, change.value, await $.config.set({ key: 'chat-timeline.messageSize', value: change.value }))
+      }
+    }
     await load($, await $.session.cwd()).catch(() => undefined)
     await $.ui.open({ id: PANE, title: TITLE, columns: 24 })
     return { text: 'Timeline opened.' }
