@@ -135,23 +135,37 @@ async function findTranscript($: EngineInterface, cwd: string): Promise<string |
   return undefined
 }
 
+/** The most one `$.fs.read` returns. */
+const CHUNK = 4 * 1024 * 1024
+const NEWLINE = 0x0a
+
+/**
+ * The transcript's text. One over 4 MiB is read a range at a time, each range
+ * ending at a line break (a byte UTF-8 never uses inside a character), and only
+ * the person's own rows are kept.
+ */
 async function readTranscript($: EngineInterface, path: string): Promise<string> {
-  try {
-    return await $.fs.read(path)
-  } catch {
-    // Over the 4 MiB read limit: let the host keep only the user rows.
-    const isWindows = /^[a-zA-Z]:/.test(path)
-    const argv = isWindows
-      ? [
-          'powershell',
-          '-NoProfile',
-          '-Command',
-          `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Content -Encoding UTF8 -LiteralPath '${path.replace(/'/g, "''")}' | Where-Object { $_ -like '*"type":"user"*' -and $_ -notlike '*"tool_use_id"*' }`,
-        ]
-      : ['sh', '-c', `grep -F '"type":"user"' "$1" | grep -vF '"tool_use_id"'`, 'sh', path]
-    const { stdout } = await $.process.run(argv, { timeoutMs: 60_000 })
-    return stdout
+  const { size } = await $.fs.stat(path)
+  if (size <= CHUNK) return await $.fs.read(path)
+  const decoder = new TextDecoder('utf-8')
+  const kept: string[] = []
+  let offset = 0
+  while (offset < size) {
+    const { base64 } = await $.fs.read(path, { as: 'bytes', offset, length: CHUNK })
+    const raw = atob(base64)
+    const bytes = new Uint8Array(raw.length)
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+    if (bytes.length === 0) break
+    const isLast = offset + bytes.length >= size
+    const lineEnd = bytes.lastIndexOf(NEWLINE) + 1
+    // A single line longer than a range is taken cut; its pieces do not parse.
+    const take = isLast || lineEnd === 0 ? bytes.length : lineEnd
+    for (const line of decoder.decode(bytes.subarray(0, take)).split('\n')) {
+      if (line.includes('"type":"user"') && !line.includes('"tool_use_id"')) kept.push(line)
+    }
+    offset += take
   }
+  return kept.join('\n')
 }
 
 /** Fits the prompts into `rows` rows, top the first, bottom the last. */
@@ -211,38 +225,28 @@ function openingWords(text: string): string {
  */
 async function scrollDesktop($: EngineInterface, point: TimelinePoint): Promise<boolean> {
   // Windows only: elsewhere powershell does not start, and the click says so.
-  const root = $.plugin.root
   const words = openingWords(point.text)
   // Which of the prompts opening with the same words this is, so "yes" lands on the right "yes".
   const twins = (await read($, points)).filter(p => openingWords(p.text) === words)
   const nth = Math.max(1, twins.findIndex(p => p.id === point.id) + 1)
+  const count = Math.max(1, twins.length)
   let outcome: string
   try {
-    const ran = await $.process.run(
-      [
-        'powershell',
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        `${root}/hooks/jump.ps1`,
-        '-Nth',
-        String(nth),
-        '-Count',
-        String(Math.max(1, twins.length)),
-      ],
+    // The command is fixed: the script beside this file, run from its folder.
+    // What changes per click (which match, and the words) goes in on standard input.
+    const ran = await $.process.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'jump.ps1'], {
+      cwd: `${$.plugin.root}/hooks`,
+      stdin: `${nth} ${count}\n${words}`,
       // A long chat is stepped through a page at a time.
-      { stdin: words, timeoutMs: 120_000 },
-    )
+      timeoutMs: 120_000,
+    })
     outcome = `exit ${ran.exitCode} | out: ${ran.stdout.trim()} | err: ${ran.stderr.trim()}`
     if (ran.exitCode === 0) return true
   } catch (err) {
     outcome = `could not run: ${err instanceof Error ? err.message : String(err)}`
   }
-  // What the last click did, for when a jump does not land.
-  await $.fs
-    .write(`${root}/jump.log`, `${new Date().toISOString()} words="${words}"\n${outcome}\n`)
-    .catch(() => undefined)
+  // Why the click did not land, in the debug log only (claude --debug).
+  $.ui.log(`chat-timeline: jump did not land: ${outcome}`, { to: 'debug' })
   return false
 }
 
@@ -314,9 +318,27 @@ async function changeSetting($: EngineInterface, args: string): Promise<string> 
   if (value === undefined) {
     return `"${word}" is not a choice for ${name}: ${Object.keys(command.values).join(', ')}`
   }
-  const result = await $.config.set({ key: `chat-timeline.${command.field}`, value })
+  const result = await saveSetting($, command.field, value)
   if ('deny' in result && result.deny) return `Timeline: could not change ${name}: ${result.deny}`
   return `Timeline: ${name} set to ${typeof value === 'boolean' ? (value ? 'on' : 'off') : value}.`
+}
+
+/** Saves one of this plugin's own six settings; each key is written out so it can be read. */
+function saveSetting($: EngineInterface, field: keyof Settings, value: string | boolean) {
+  switch (field) {
+    case 'clock':
+      return $.config.set({ key: 'chat-timeline.clock', value })
+    case 'monthNames':
+      return $.config.set({ key: 'chat-timeline.monthNames', value })
+    case 'textSize':
+      return $.config.set({ key: 'chat-timeline.textSize', value })
+    case 'hoverCard':
+      return $.config.set({ key: 'chat-timeline.hoverCard', value })
+    case 'preview':
+      return $.config.set({ key: 'chat-timeline.preview', value })
+    case 'messageSize':
+      return $.config.set({ key: 'chat-timeline.messageSize', value })
+  }
 }
 
 export const register: Register = (on, options) => {

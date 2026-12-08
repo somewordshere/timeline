@@ -1,2 +1,3 @@
-# Written by the plugin when a click does not land; holds the opening words of a message
+# Written by Claude Code when it loads the mod from this folder
+.claude-plugin/types/
 jump.log

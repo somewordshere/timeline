@@ -44,21 +44,44 @@ Change them with `/timeline <setting> <value>`, or in a terminal session with `/
 
 Then run `/reload-plugins` or open a new session.
 
-## What it reads, runs and writes
+## What it reads, sends, runs and writes
 
-Everything stays on your computer. The plugin sends nothing over the network and uses no MCP servers, credentials or API keys.
+### What it sends, and where
 
-**Reads**
-- The current session's transcript file under your Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), `projects/<project>/<session id>.jsonl`, to list your own messages with their times. It reads the environment variables `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` only to find that folder.
-- When a transcript is larger than 4 MiB, it reads only the message lines through a local command instead: `Get-Content` in PowerShell on Windows, `grep` elsewhere.
+Nothing leaves your computer. The plugin makes no network requests, declares no hosts, and uses no MCP servers, connectors, credentials or API keys.
 
-**Runs (Windows, desktop app only, when you click a time)**
-- `hooks/jump.ps1` in PowerShell with `-NoProfile -ExecutionPolicy Bypass`. The script uses Windows UI Automation, the accessibility interface screen readers use, on the Claude window only. It finds the row the chat announces as "You said: …", presses the chat's own "Load earlier messages" button until older messages are loaded, steps the chat down a page at a time, and scrolls that row into view. It sends no keystrokes, does not touch the clipboard, and puts the chat back where it was if the message is not found. The opening words of the clicked message are passed to it on standard input.
+Only two things go anywhere outside the mod, and both stay on your computer:
 
-**Writes**
-- Its own settings, when you change one with `/timeline <setting> <value>`: saved by Claude Code in your user settings, as the settings menu saves them.
-- `jump.log` in the plugin's own folder, only when a click fails to land. It holds the time, the opening words of the clicked message and the script's output, and is overwritten on each failed click.
-- The plugin's own state (the list of message times and previews) inside Claude Code for the session.
+- **To `hooks/jump.ps1`**, when you click a time in the desktop app on Windows: the first 50 or so characters of the message you clicked, and which of the messages that open with the same words it is (for example `2 3`, the 2nd of 3). They go to the script on standard input. The script uses them to find that message in the Claude window, and it does not save or send them anywhere.
+- **To Claude Code's debug log**, only when such a click does not land and only if you started Claude Code with `--debug`: one line with the script's exit code and what it printed.
+
+### What it reads
+
+- The current session's transcript file under your Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), `projects/<project>/<session id>.jsonl`. It reads this to list your own messages with their times. A transcript over 4 MiB is read 4 MiB at a time, and only your own message lines are kept. It reads the environment variables `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` only to find that folder, and it reads no other files.
+
+### What it runs, and why
+
+It starts one program: **`powershell -NoProfile -ExecutionPolicy Bypass -File jump.ps1`**, run from the plugin's own `hooks` folder, with those arguments always the same. It runs only on Windows, in the desktop app, when you click a time. It starts no other program, shell command or inline script.
+
+Why: the desktop app gives mods no way to scroll its chat, so the plugin scrolls it through Windows UI Automation, the accessibility interface that screen readers use. `-ExecutionPolicy Bypass` lets the unsigned script that comes with the plugin run. `-NoProfile` keeps your PowerShell profile out of it.
+
+What the script does: it works only on the Claude window. It finds your message by the label the chat gives it for screen readers ("You said: …", in whatever language the app is set to), presses the chat's own "Load earlier messages" button until older messages are loaded, steps the chat down a page at a time, and scrolls that row into view. It sends no keystrokes, does not touch the clipboard, writes no files, and puts the chat back where it was if the message is not found.
+
+### What it writes and changes
+
+- **Files:** none.
+- **Settings:** only its own six settings, `chat-timeline.clock`, `chat-timeline.monthNames`, `chat-timeline.textSize`, `chat-timeline.hoverCard`, `chat-timeline.preview` and `chat-timeline.messageSize`. Each is changed only when you run `/timeline <setting> <value>`, and Claude Code saves it in your user settings, just as `/plugin configure` does. The plugin changes no other configuration and sets no environment variables.
+- **Session state:** the list of your messages' times and opening words, kept inside Claude Code for the session only.
+
+### What it adds and hooks
+
+- **Adds** one slash command, `/timeline`, and one pane, "Timeline". It adds no tools, agents or MCP servers.
+- **Hooks:**
+  - `session.start`: registers `/timeline`, reads the transcript, and opens the pane.
+  - `command.run` for `/timeline` only: answers its own command and never sees any other command.
+  - `session.append`: sees each message you send as it is stored, so it can join the timeline. The message is passed on unchanged, and nothing is blocked or rewritten.
+  - `ui.render` on `UserMessage`: notes which on-screen row shows which of your messages, so a click finds it. It draws nothing and changes nothing.
+  - `ui.render` on its own pane: draws the timeline.
 
 ## Files
 
@@ -67,7 +90,8 @@ Everything stays on your computer. The plugin sends nothing over the network and
 | `hooks/register.tsx` | The mod: the pane, the `/timeline` command and its settings, reading the transcript |
 | `hooks/jump.ps1` | The Windows script that scrolls the desktop chat |
 | `types/index.d.ts` | The types of the plugin's state |
-| `tests/timeline.test.ts` | Tests for the pane and the settings |
+| `tests/timeline.test.ts` | Tests for the pane, the settings, transcript reading and the click |
+| `.claude-plugin/icon.png` | The listing icon |
 
 ## License
 

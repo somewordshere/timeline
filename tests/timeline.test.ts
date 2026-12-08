@@ -148,11 +148,43 @@ test('a click that cannot reach the message says so, on every surface', async ($
   expect(toasts[0]).toContain('could not find the message')
 })
 
+test('a transcript over 4 MiB is read in ranges that end at a line break', async ($, on) => {
+  const row = (uuid: string, text: string) =>
+    JSON.stringify({ type: 'user', uuid, timestamp: '2026-12-01T10:00:00Z', message: { role: 'user', content: text } })
+  const filler = JSON.stringify({ type: 'assistant', text: 'x'.repeat(3 * 1024 * 1024) })
+  // The 4 MiB mark falls inside the second filler line, and a prompt has a character UTF-8 writes in two bytes.
+  const file = new TextEncoder().encode([row('u1', 'first ask'), filler, row('u2', 'zweite Frage über alles'), filler, row('u3', 'third ask')].join('\n'))
+  const ranges: { offset?: number; length?: number }[] = []
+  on('session.cwd', () => ({ value: 'D:/project' }))
+  on('session.id', () => ({ value: 'abc' }))
+  on('ui.open', () => ({ value: { isPlaced: true } as never }))
+  on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? 'C:/Users/me' : undefined }))
+  on('fs.exists', (_$, e) => ({ value: e.path.endsWith('.jsonl') }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: file.length, mtimeMs: 0 } as never }))
+  on('fs.read', (_$, e) => {
+    ranges.push({ offset: e.offset, length: e.length })
+    const from = e.offset ?? 0
+    const part = file.subarray(from, from + (e.length ?? file.length))
+    let raw = ''
+    for (let i = 0; i < part.length; i += 0x8000) raw += String.fromCharCode(...part.subarray(i, i + 0x8000))
+    return { value: { base64: btoa(raw) } }
+  })
+  await $.command.run({ command: 'timeline', args: '' })
+  expect(ranges.length).toBeGreaterThan(1)
+  expect(ranges.every(r => (r.length ?? Infinity) <= 4 * 1024 * 1024)).toBe(true)
+  const ui = await $.ui.mount({ plugin: 'chat-timeline', surface: 'desktop', ...PANE })
+  for (const id of ['u1', 'u2', 'u3']) expect(await ui.find({ key: `go-${id}` })).toBeDefined()
+  expect(await ui.find({ text: /zweite Frage über alles/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('the clicked row spins while the chat is searched, and stops after', async ($, on) => {
   // The search itself: what the pane draws while it runs.
   let look: (() => Promise<string | undefined>) | undefined
   let during: string | undefined
-  on('process.run', async () => {
+  let ran: { argv: unknown; stdin: unknown; cwd: unknown } | undefined
+  on('process.run', async (_$, e) => {
+    ran = { argv: e.argv, stdin: e.init?.stdin, cwd: e.init?.cwd }
     during = await look?.()
     return { value: { exitCode: 0, stdout: 'found', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -164,5 +196,9 @@ test('the clicked row spins while the chat is searched, and stops after', async 
   await ui.press({ key: 'go-s1' })
   expect(during).toContain('Finding in chat')
   expect(await look()).toBeUndefined()
+  // A fixed command; which match and the words go in on standard input.
+  expect(ran?.argv).toEqual(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'jump.ps1'])
+  expect(ran?.stdin).toBe('1 1\nan old question')
+  expect(String(ran?.cwd)).toMatch(/hooks$/)
   await ui.unmount()
 })
